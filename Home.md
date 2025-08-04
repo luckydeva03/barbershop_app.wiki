@@ -33,11 +33,6 @@ Selamat datang di dokumentasi lengkap sistem manajemen barbershop berbasis Larav
 - [Monitoring & Logging](Monitoring-Logging)
 - [Troubleshooting](Troubleshooting)
 
-### 🤝 Contributing
-- [Development Workflow](Development-Workflow)
-- [Coding Standards](Coding-Standards)
-- [Testing Guidelines](Testing-Guidelines)
-
 ---
 
 ## 🎯 Quick Links
