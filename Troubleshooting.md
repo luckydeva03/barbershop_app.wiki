@@ -936,31 +936,3 @@ composer update --no-dev
 sudo systemctl restart apache2
 sudo systemctl restart mysql
 ```
-
----
-
-**Troubleshooting Complete!** 🎉
-
-Dokumentasi Wiki barbershop management system telah selesai dibuat dengan lengkap. Total 18 halaman Wiki yang mencakup:
-
-1. ✅ **Home** - Overview dan navigasi utama
-2. ✅ **Installation Guide** - Panduan instalasi lengkap
-3. ✅ **Quick Start** - Panduan cepat memulai
-4. ✅ **Database Schema** - Struktur database dan ERD
-5. ✅ **Admin Dashboard Guide** - Panduan penggunaan admin
-6. ✅ **Google OAuth Setup** - Konfigurasi OAuth Google
-7. ✅ **Production Deployment** - Panduan deploy production
-8. ✅ **Configuration** - Konfigurasi sistem lengkap
-9. ✅ **Project Structure** - Arsitektur dan struktur project
-10. ✅ **Frontend Components** - Komponen UI dan JavaScript
-11. ✅ **Customer Portal Guide** - Panduan portal customer
-12. ✅ **Store Management** - Manajemen toko dan data
-13. ✅ **Point System Guide** - Sistem loyalty point
-14. ✅ **WhatsApp Integration** - Integrasi WhatsApp API
-15. ✅ **Security Features** - Fitur keamanan sistem
-16. ✅ **Performance Optimization** - Optimasi performa
-17. ✅ **Backup & Restore** - Backup dan disaster recovery
-18. ✅ **Monitoring & Logging** - Monitoring dan log management
-19. ✅ **Troubleshooting** - Debugging dan penyelesaian masalah
-
-Semua file Wiki telah dibuat di folder `/wiki` dan siap untuk di-upload ke GitHub Wiki untuk dokumentasi yang profesional dan mudah diakses! 📚
