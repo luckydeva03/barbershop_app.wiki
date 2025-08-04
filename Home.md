@@ -1,4 +1,4 @@
-# Selamat datang di dokumentasi lengkap sistem manajemen barbershop berbasis Laravel.
+#  💇‍♂️ Selamat datang di dokumentasi lengkap sistem manajemen barbershop berbasis Laravel.
 
 ## 📖 Daftar Isi
 
