@@ -1,1394 +1,1530 @@
-# 💾 Backup & Restore
+# 📊 Monitoring & Logging
 
-Panduan komprehensif untuk strategi backup, restore, dan disaster recovery barbershop management system.
+Panduan komprehensif untuk monitoring sistem, error tracking, performance metrics, dan log management barbershop management system.
 
-## 🎯 Backup Strategy Overview
+## 🎯 Monitoring Overview
 
-Komponen backup yang dicakup:
-- **Database Backup**: MySQL data dan struktur
-- **File Backup**: Storage files, uploads, assets
-- **Configuration Backup**: Environment files, configs
-- **Code Backup**: Git repository dan versioning
-- **Automated Backup**: Scheduled backup tasks
+Aspek monitoring yang dicakup:
+- **Application Monitoring**: Health checks, uptime monitoring
+- **Performance Monitoring**: Response times, memory usage, database queries
+- **Error Tracking**: Exception handling, error logging, alerts
+- **Security Monitoring**: Login attempts, suspicious activities
+- **Business Metrics**: User activities, booking stats, revenue tracking
 
-## 🗄️ Database Backup
+## 📈 Application Monitoring
 
-### 1. Automated Database Backup Service
+### 1. Health Check Service
 
-#### Database Backup Service (`app/Services/DatabaseBackupService.php`)
+#### Health Check Service (`app/Services/HealthCheckService.php`)
 ```php
 <?php
 
 namespace App\Services;
 
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
-use Illuminate\Support\Facades\Artisan;
-use Carbon\Carbon;
 
-class DatabaseBackupService
+class HealthCheckService
 {
-    protected $backupDisk = 'backups';
-    protected $retentionDays = 30;
-    
     /**
-     * Create full database backup
+     * Perform comprehensive health check
      */
-    public function createFullBackup($description = null)
+    public static function performHealthCheck()
     {
-        $timestamp = Carbon::now()->format('Y-m-d_H-i-s');
-        $filename = "full_backup_{$timestamp}.sql";
-        
-        // Get database configuration
-        $config = config('database.connections.' . config('database.default'));
-        
-        // Create mysqldump command
-        $command = sprintf(
-            'mysqldump --host=%s --port=%s --user=%s --password=%s --single-transaction --routines --triggers %s > %s',
-            $config['host'],
-            $config['port'] ?? 3306,
-            $config['username'],
-            $config['password'],
-            $config['database'],
-            storage_path("app/backups/{$filename}")
-        );
-        
-        // Execute backup
-        $result = exec($command, $output, $returnCode);
-        
-        if ($returnCode === 0) {
-            // Compress backup
-            $compressedFilename = $this->compressBackup($filename);
-            
-            // Store backup info in database
-            $backupInfo = [
-                'filename' => $compressedFilename,
-                'type' => 'full',
-                'size' => Storage::disk($this->backupDisk)->size($compressedFilename),
-                'description' => $description,
-                'created_at' => now(),
-            ];
-            
-            DB::table('backup_logs')->insert($backupInfo);
-            
-            // Clean old backups
-            $this->cleanOldBackups();
-            
-            return $backupInfo;
-        }
-        
-        throw new \Exception("Backup failed with return code: {$returnCode}");
-    }
-    
-    /**
-     * Create incremental backup (only changed tables)
-     */
-    public function createIncrementalBackup()
-    {
-        $timestamp = Carbon::now()->format('Y-m-d_H-i-s');
-        $filename = "incremental_backup_{$timestamp}.sql";
-        
-        // Get tables that have been modified since last backup
-        $lastBackup = DB::table('backup_logs')
-                       ->where('type', 'incremental')
-                       ->latest('created_at')
-                       ->first();
-        
-        $since = $lastBackup ? $lastBackup->created_at : now()->subDay();
-        
-        $modifiedTables = $this->getModifiedTables($since);
-        
-        if (empty($modifiedTables)) {
-            return ['message' => 'No changes detected since last backup'];
-        }
-        
-        $config = config('database.connections.' . config('database.default'));
-        $backupPath = storage_path("app/backups/{$filename}");
-        
-        // Create backup of modified tables only
-        $command = sprintf(
-            'mysqldump --host=%s --port=%s --user=%s --password=%s --single-transaction --where="updated_at >= \'%s\'" %s %s > %s',
-            $config['host'],
-            $config['port'] ?? 3306,
-            $config['username'],
-            $config['password'],
-            $since,
-            $config['database'],
-            implode(' ', $modifiedTables),
-            $backupPath
-        );
-        
-        exec($command, $output, $returnCode);
-        
-        if ($returnCode === 0) {
-            $compressedFilename = $this->compressBackup($filename);
-            
-            $backupInfo = [
-                'filename' => $compressedFilename,
-                'type' => 'incremental',
-                'size' => Storage::disk($this->backupDisk)->size($compressedFilename),
-                'tables' => json_encode($modifiedTables),
-                'created_at' => now(),
-            ];
-            
-            DB::table('backup_logs')->insert($backupInfo);
-            
-            return $backupInfo;
-        }
-        
-        throw new \Exception("Incremental backup failed");
-    }
-    
-    /**
-     * Create table-specific backup
-     */
-    public function backupTable($tableName, $where = null)
-    {
-        $timestamp = Carbon::now()->format('Y-m-d_H-i-s');
-        $filename = "table_{$tableName}_{$timestamp}.sql";
-        
-        $config = config('database.connections.' . config('database.default'));
-        $backupPath = storage_path("app/backups/{$filename}");
-        
-        $whereClause = $where ? "--where=\"{$where}\"" : '';
-        
-        $command = sprintf(
-            'mysqldump --host=%s --port=%s --user=%s --password=%s --single-transaction %s %s %s > %s',
-            $config['host'],
-            $config['port'] ?? 3306,
-            $config['username'],
-            $config['password'],
-            $whereClause,
-            $config['database'],
-            $tableName,
-            $backupPath
-        );
-        
-        exec($command, $output, $returnCode);
-        
-        if ($returnCode === 0) {
-            $compressedFilename = $this->compressBackup($filename);
-            
-            return [
-                'filename' => $compressedFilename,
-                'table' => $tableName,
-                'size' => Storage::disk($this->backupDisk)->size($compressedFilename),
-            ];
-        }
-        
-        throw new \Exception("Table backup failed for: {$tableName}");
-    }
-    
-    /**
-     * Compress backup file
-     */
-    protected function compressBackup($filename)
-    {
-        $sourcePath = storage_path("app/backups/{$filename}");
-        $compressedFilename = str_replace('.sql', '.sql.gz', $filename);
-        $compressedPath = storage_path("app/backups/{$compressedFilename}");
-        
-        // Compress using gzip
-        $command = "gzip -c {$sourcePath} > {$compressedPath}";
-        exec($command);
-        
-        // Remove original uncompressed file
-        unlink($sourcePath);
-        
-        return $compressedFilename;
-    }
-    
-    /**
-     * Get tables modified since given date
-     */
-    protected function getModifiedTables($since)
-    {
-        $tables = ['users', 'stores', 'reviews', 'history_points', 'reedem_codes'];
-        $modifiedTables = [];
-        
-        foreach ($tables as $table) {
-            $count = DB::table($table)
-                      ->where('updated_at', '>=', $since)
-                      ->count();
-            
-            if ($count > 0) {
-                $modifiedTables[] = $table;
-            }
-        }
-        
-        return $modifiedTables;
-    }
-    
-    /**
-     * Clean old backup files
-     */
-    protected function cleanOldBackups()
-    {
-        $cutoffDate = Carbon::now()->subDays($this->retentionDays);
-        
-        // Get old backup records
-        $oldBackups = DB::table('backup_logs')
-                       ->where('created_at', '<', $cutoffDate)
-                       ->get();
-        
-        foreach ($oldBackups as $backup) {
-            // Delete file
-            if (Storage::disk($this->backupDisk)->exists($backup->filename)) {
-                Storage::disk($this->backupDisk)->delete($backup->filename);
-            }
-            
-            // Delete record
-            DB::table('backup_logs')->where('id', $backup->id)->delete();
-        }
-    }
-    
-    /**
-     * Get backup statistics
-     */
-    public function getBackupStats()
-    {
-        return [
-            'total_backups' => DB::table('backup_logs')->count(),
-            'total_size' => DB::table('backup_logs')->sum('size'),
-            'last_full_backup' => DB::table('backup_logs')
-                                   ->where('type', 'full')
-                                   ->latest('created_at')
-                                   ->first(),
-            'last_incremental_backup' => DB::table('backup_logs')
-                                        ->where('type', 'incremental')
-                                        ->latest('created_at')
-                                        ->first(),
-            'oldest_backup' => DB::table('backup_logs')
-                              ->oldest('created_at')
-                              ->first(),
-        ];
-    }
-}
-```
-
-### 2. Backup Command
-
-#### Backup Artisan Command (`app/Console/Commands/DatabaseBackup.php`)
-```php
-<?php
-
-namespace App\Console\Commands;
-
-use Illuminate\Console\Command;
-use App\Services\DatabaseBackupService;
-
-class DatabaseBackup extends Command
-{
-    protected $signature = 'backup:database 
-                           {--type=full : Type of backup (full, incremental, table)}
-                           {--table= : Specific table to backup}
-                           {--description= : Backup description}
-                           {--compress : Compress backup file}';
-    
-    protected $description = 'Create database backup';
-
-    public function handle(DatabaseBackupService $backupService)
-    {
-        $type = $this->option('type');
-        $table = $this->option('table');
-        $description = $this->option('description');
-        
-        $this->info('🚀 Starting database backup...');
-        
-        try {
-            switch ($type) {
-                case 'full':
-                    $result = $backupService->createFullBackup($description);
-                    $this->info("✅ Full backup created: {$result['filename']}");
-                    $this->line("Size: " . $this->formatBytes($result['size']));
-                    break;
-                    
-                case 'incremental':
-                    $result = $backupService->createIncrementalBackup();
-                    if (isset($result['message'])) {
-                        $this->warn($result['message']);
-                    } else {
-                        $this->info("✅ Incremental backup created: {$result['filename']}");
-                        $this->line("Size: " . $this->formatBytes($result['size']));
-                    }
-                    break;
-                    
-                case 'table':
-                    if (!$table) {
-                        $this->error('Table name is required for table backup');
-                        return 1;
-                    }
-                    
-                    $result = $backupService->backupTable($table);
-                    $this->info("✅ Table backup created: {$result['filename']}");
-                    $this->line("Size: " . $this->formatBytes($result['size']));
-                    break;
-                    
-                default:
-                    $this->error('Invalid backup type. Use: full, incremental, or table');
-                    return 1;
-            }
-            
-            // Show backup statistics
-            $this->showBackupStats($backupService);
-            
-            return 0;
-            
-        } catch (\Exception $e) {
-            $this->error("Backup failed: " . $e->getMessage());
-            return 1;
-        }
-    }
-    
-    protected function showBackupStats(DatabaseBackupService $backupService)
-    {
-        $stats = $backupService->getBackupStats();
-        
-        $this->newLine();
-        $this->info('📊 Backup Statistics:');
-        $this->table(
-            ['Metric', 'Value'],
-            [
-                ['Total Backups', $stats['total_backups']],
-                ['Total Size', $this->formatBytes($stats['total_size'])],
-                ['Last Full Backup', $stats['last_full_backup']->created_at ?? 'Never'],
-                ['Last Incremental', $stats['last_incremental_backup']->created_at ?? 'Never'],
-            ]
-        );
-    }
-    
-    protected function formatBytes($bytes, $precision = 2)
-    {
-        $units = ['B', 'KB', 'MB', 'GB', 'TB'];
-        
-        for ($i = 0; $bytes > 1024 && $i < count($units) - 1; $i++) {
-            $bytes /= 1024;
-        }
-        
-        return round($bytes, $precision) . ' ' . $units[$i];
-    }
-}
-```
-
-## 📁 File System Backup
-
-### 1. File Backup Service
-
-#### File Backup Service (`app/Services/FileBackupService.php`)
-```php
-<?php
-
-namespace App\Services;
-
-use Illuminate\Support\Facades\Storage;
-use Illuminate\Support\Facades\File;
-use Carbon\Carbon;
-use ZipArchive;
-
-class FileBackupService
-{
-    protected $backupDisk = 'backups';
-    protected $sourceDisk = 'public';
-    
-    /**
-     * Create complete file backup
-     */
-    public function createFileBackup($directories = null)
-    {
-        $timestamp = Carbon::now()->format('Y-m-d_H-i-s');
-        $zipFilename = "files_backup_{$timestamp}.zip";
-        $zipPath = storage_path("app/backups/{$zipFilename}");
-        
-        $directories = $directories ?: [
-            'storage/app/public',
-            'public/images',
-            'public/assets',
-            'resources/views',
-            'config',
+        $checks = [
+            'database' => self::checkDatabase(),
+            'cache' => self::checkCache(),
+            'storage' => self::checkStorage(),
+            'external_apis' => self::checkExternalApis(),
+            'queue' => self::checkQueue(),
+            'memory' => self::checkMemoryUsage(),
+            'disk_space' => self::checkDiskSpace(),
         ];
         
-        $zip = new ZipArchive();
-        
-        if ($zip->open($zipPath, ZipArchive::CREATE) === TRUE) {
-            foreach ($directories as $directory) {
-                $this->addDirectoryToZip($zip, $directory, basename($directory));
-            }
-            
-            $zip->close();
-            
-            $backupInfo = [
-                'filename' => $zipFilename,
-                'type' => 'files',
-                'size' => filesize($zipPath),
-                'directories' => json_encode($directories),
-                'created_at' => now(),
-            ];
-            
-            \DB::table('backup_logs')->insert($backupInfo);
-            
-            return $backupInfo;
-        }
-        
-        throw new \Exception('Failed to create file backup');
-    }
-    
-    /**
-     * Backup specific storage directory
-     */
-    public function backupStorageDirectory($directory = 'images')
-    {
-        $timestamp = Carbon::now()->format('Y-m-d_H-i-s');
-        $zipFilename = "storage_{$directory}_{$timestamp}.zip";
-        $zipPath = storage_path("app/backups/{$zipFilename}");
-        
-        $sourcePath = Storage::disk($this->sourceDisk)->path($directory);
-        
-        if (!File::isDirectory($sourcePath)) {
-            throw new \Exception("Directory not found: {$directory}");
-        }
-        
-        $zip = new ZipArchive();
-        
-        if ($zip->open($zipPath, ZipArchive::CREATE) === TRUE) {
-            $this->addDirectoryToZip($zip, $sourcePath, $directory);
-            $zip->close();
-            
-            return [
-                'filename' => $zipFilename,
-                'directory' => $directory,
-                'size' => filesize($zipPath),
-                'files_count' => $this->countFilesInDirectory($sourcePath),
-            ];
-        }
-        
-        throw new \Exception('Failed to create storage backup');
-    }
-    
-    /**
-     * Backup uploaded files by date range
-     */
-    public function backupFilesByDateRange($startDate, $endDate, $directory = 'images')
-    {
-        $timestamp = Carbon::now()->format('Y-m-d_H-i-s');
-        $zipFilename = "files_range_{$startDate}_to_{$endDate}_{$timestamp}.zip";
-        $zipPath = storage_path("app/backups/{$zipFilename}");
-        
-        $sourcePath = Storage::disk($this->sourceDisk)->path($directory);
-        
-        $zip = new ZipArchive();
-        
-        if ($zip->open($zipPath, ZipArchive::CREATE) === TRUE) {
-            $files = File::allFiles($sourcePath);
-            $addedFiles = 0;
-            
-            foreach ($files as $file) {
-                $fileTime = Carbon::createFromTimestamp($file->getMTime());
-                
-                if ($fileTime->between($startDate, $endDate)) {
-                    $relativePath = str_replace($sourcePath . '/', '', $file->getPathname());
-                    $zip->addFile($file->getPathname(), $directory . '/' . $relativePath);
-                    $addedFiles++;
-                }
-            }
-            
-            $zip->close();
-            
-            if ($addedFiles === 0) {
-                unlink($zipPath);
-                return ['message' => 'No files found in the specified date range'];
-            }
-            
-            return [
-                'filename' => $zipFilename,
-                'date_range' => "{$startDate} to {$endDate}",
-                'files_count' => $addedFiles,
-                'size' => filesize($zipPath),
-            ];
-        }
-        
-        throw new \Exception('Failed to create date range backup');
-    }
-    
-    /**
-     * Add directory to ZIP recursively
-     */
-    protected function addDirectoryToZip($zip, $sourcePath, $zipPath)
-    {
-        if (File::isDirectory($sourcePath)) {
-            $files = File::allFiles($sourcePath);
-            
-            foreach ($files as $file) {
-                $relativePath = str_replace($sourcePath . '/', '', $file->getPathname());
-                $zip->addFile($file->getPathname(), $zipPath . '/' . $relativePath);
-            }
-            
-            // Add empty directories
-            $directories = File::directories($sourcePath);
-            foreach ($directories as $directory) {
-                $relativePath = str_replace($sourcePath . '/', '', $directory);
-                $zip->addEmptyDir($zipPath . '/' . $relativePath);
-                
-                $this->addDirectoryToZip($zip, $directory, $zipPath . '/' . $relativePath);
-            }
-        }
-    }
-    
-    /**
-     * Count files in directory
-     */
-    protected function countFilesInDirectory($path)
-    {
-        return count(File::allFiles($path));
-    }
-    
-    /**
-     * Sync files to remote storage
-     */
-    public function syncToRemoteStorage($localPath, $remoteDisk = 's3')
-    {
-        $files = Storage::disk('local')->allFiles($localPath);
-        $syncedFiles = 0;
-        
-        foreach ($files as $file) {
-            $content = Storage::disk('local')->get($file);
-            $remotePath = 'backups/' . basename($file);
-            
-            if (Storage::disk($remoteDisk)->put($remotePath, $content)) {
-                $syncedFiles++;
-            }
-        }
+        $overallHealth = collect($checks)->every(fn($check) => $check['status'] === 'healthy');
         
         return [
-            'total_files' => count($files),
-            'synced_files' => $syncedFiles,
-            'remote_disk' => $remoteDisk,
+            'status' => $overallHealth ? 'healthy' : 'unhealthy',
+            'timestamp' => now()->toISOString(),
+            'checks' => $checks,
+            'summary' => self::generateHealthSummary($checks),
         ];
     }
     
     /**
-     * Clean old file backups
+     * Check database connectivity and performance
      */
-    public function cleanOldFileBackups($days = 30)
+    protected static function checkDatabase()
     {
-        $cutoffDate = Carbon::now()->subDays($days);
-        $backupPath = storage_path('app/backups');
-        
-        $files = File::glob($backupPath . '/files_backup_*.zip');
-        $deletedCount = 0;
-        
-        foreach ($files as $file) {
-            $fileTime = Carbon::createFromTimestamp(File::lastModified($file));
-            
-            if ($fileTime->lt($cutoffDate)) {
-                File::delete($file);
-                $deletedCount++;
-            }
-        }
-        
-        return $deletedCount;
-    }
-}
-```
-
-### 2. File Backup Command
-
-#### File Backup Command (`app/Console/Commands/FileBackup.php`)
-```php
-<?php
-
-namespace App\Console\Commands;
-
-use Illuminate\Console\Command;
-use App\Services\FileBackupService;
-use Carbon\Carbon;
-
-class FileBackup extends Command
-{
-    protected $signature = 'backup:files 
-                           {--type=full : Type of backup (full, storage, range)}
-                           {--directory= : Specific directory to backup}
-                           {--start-date= : Start date for range backup (YYYY-MM-DD)}
-                           {--end-date= : End date for range backup (YYYY-MM-DD)}
-                           {--sync : Sync to remote storage}';
-    
-    protected $description = 'Create file system backup';
-
-    public function handle(FileBackupService $backupService)
-    {
-        $type = $this->option('type');
-        $directory = $this->option('directory');
-        $startDate = $this->option('start-date');
-        $endDate = $this->option('end-date');
-        $sync = $this->option('sync');
-        
-        $this->info('📁 Starting file backup...');
-        
         try {
-            switch ($type) {
-                case 'full':
-                    $result = $backupService->createFileBackup();
-                    $this->info("✅ Full file backup created: {$result['filename']}");
-                    $this->line("Size: " . $this->formatBytes($result['size']));
-                    break;
-                    
-                case 'storage':
-                    $directory = $directory ?: 'images';
-                    $result = $backupService->backupStorageDirectory($directory);
-                    $this->info("✅ Storage backup created: {$result['filename']}");
-                    $this->line("Directory: {$result['directory']}");
-                    $this->line("Files: {$result['files_count']}");
-                    $this->line("Size: " . $this->formatBytes($result['size']));
-                    break;
-                    
-                case 'range':
-                    if (!$startDate || !$endDate) {
-                        $this->error('Start date and end date are required for range backup');
-                        return 1;
-                    }
-                    
-                    $start = Carbon::createFromFormat('Y-m-d', $startDate);
-                    $end = Carbon::createFromFormat('Y-m-d', $endDate);
-                    $dir = $directory ?: 'images';
-                    
-                    $result = $backupService->backupFilesByDateRange($start, $end, $dir);
-                    
-                    if (isset($result['message'])) {
-                        $this->warn($result['message']);
-                    } else {
-                        $this->info("✅ Date range backup created: {$result['filename']}");
-                        $this->line("Date range: {$result['date_range']}");
-                        $this->line("Files: {$result['files_count']}");
-                        $this->line("Size: " . $this->formatBytes($result['size']));
-                    }
-                    break;
-                    
-                default:
-                    $this->error('Invalid backup type. Use: full, storage, or range');
-                    return 1;
+            $start = microtime(true);
+            
+            // Test basic connectivity
+            DB::connection()->getPdo();
+            
+            // Test query performance
+            $queryTime = self::measureQueryTime();
+            
+            $responseTime = (microtime(true) - $start) * 1000;
+            
+            $status = 'healthy';
+            $message = 'Database is accessible';
+            
+            if ($responseTime > 1000) { // > 1 second
+                $status = 'warning';
+                $message = 'Database response time is slow';
             }
             
-            // Sync to remote storage if requested
-            if ($sync && isset($result['filename'])) {
-                $this->info('🌩️  Syncing to remote storage...');
-                $syncResult = $backupService->syncToRemoteStorage('backups');
-                $this->info("✅ Synced {$syncResult['synced_files']} files to {$syncResult['remote_disk']}");
+            if ($queryTime > 500) { // > 500ms for test query
+                $status = 'warning';
+                $message = 'Database queries are slow';
             }
             
-            return 0;
+            return [
+                'status' => $status,
+                'message' => $message,
+                'response_time_ms' => round($responseTime, 2),
+                'query_time_ms' => round($queryTime, 2),
+                'connection' => config('database.default'),
+            ];
             
         } catch (\Exception $e) {
-            $this->error("File backup failed: " . $e->getMessage());
-            return 1;
+            return [
+                'status' => 'unhealthy',
+                'message' => 'Database connection failed',
+                'error' => $e->getMessage(),
+            ];
         }
     }
-    
-    protected function formatBytes($bytes, $precision = 2)
-    {
-        $units = ['B', 'KB', 'MB', 'GB', 'TB'];
-        
-        for ($i = 0; $bytes > 1024 && $i < count($units) - 1; $i++) {
-            $bytes /= 1024;
-        }
-        
-        return round($bytes, $precision) . ' ' . $units[$i];
-    }
-}
-```
-
-## 🔄 Restore Operations
-
-### 1. Database Restore Service
-
-#### Database Restore Service (`app/Services/DatabaseRestoreService.php`)
-```php
-<?php
-
-namespace App\Services;
-
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
-use Illuminate\Support\Facades\Artisan;
-
-class DatabaseRestoreService
-{
-    protected $backupDisk = 'backups';
     
     /**
-     * Restore database from backup file
+     * Check cache system
      */
-    public function restoreFromBackup($backupFilename, $options = [])
+    protected static function checkCache()
     {
-        $backupPath = storage_path("app/backups/{$backupFilename}");
-        
-        if (!file_exists($backupPath)) {
-            throw new \Exception("Backup file not found: {$backupFilename}");
-        }
-        
-        // Decompress if needed
-        if (str_ends_with($backupFilename, '.gz')) {
-            $decompressedPath = $this->decompressBackup($backupPath);
-        } else {
-            $decompressedPath = $backupPath;
-        }
-        
-        // Create backup of current database before restore
-        if ($options['create_backup'] ?? true) {
-            $this->createPreRestoreBackup();
-        }
-        
-        // Disable foreign key checks
-        DB::statement('SET FOREIGN_KEY_CHECKS=0;');
-        
         try {
-            $config = config('database.connections.' . config('database.default'));
+            $testKey = 'health_check_' . time();
+            $testValue = 'test_value';
             
-            $command = sprintf(
-                'mysql --host=%s --port=%s --user=%s --password=%s %s < %s',
-                $config['host'],
-                $config['port'] ?? 3306,
-                $config['username'],
-                $config['password'],
-                $config['database'],
-                $decompressedPath
-            );
+            // Test cache write
+            Cache::put($testKey, $testValue, 60);
             
-            exec($command, $output, $returnCode);
+            // Test cache read
+            $retrieved = Cache::get($testKey);
             
-            if ($returnCode === 0) {
-                // Re-enable foreign key checks
-                DB::statement('SET FOREIGN_KEY_CHECKS=1;');
-                
-                // Log restore operation
-                DB::table('restore_logs')->insert([
-                    'backup_filename' => $backupFilename,
-                    'restore_type' => 'full',
-                    'status' => 'success',
-                    'created_at' => now(),
-                ]);
-                
-                // Clear application cache
-                $this->clearApplicationCache();
-                
+            // Clean up
+            Cache::forget($testKey);
+            
+            if ($retrieved === $testValue) {
                 return [
-                    'status' => 'success',
-                    'backup_file' => $backupFilename,
-                    'restored_at' => now(),
+                    'status' => 'healthy',
+                    'message' => 'Cache is working properly',
+                    'driver' => config('cache.default'),
                 ];
             }
             
-            throw new \Exception("Restore failed with return code: {$returnCode}");
-            
-        } catch (\Exception $e) {
-            // Re-enable foreign key checks
-            DB::statement('SET FOREIGN_KEY_CHECKS=1;');
-            
-            // Log failed restore
-            DB::table('restore_logs')->insert([
-                'backup_filename' => $backupFilename,
-                'restore_type' => 'full',
-                'status' => 'failed',
-                'error_message' => $e->getMessage(),
-                'created_at' => now(),
-            ]);
-            
-            throw $e;
-        } finally {
-            // Clean up decompressed file if it was created
-            if ($decompressedPath !== $backupPath && file_exists($decompressedPath)) {
-                unlink($decompressedPath);
-            }
-        }
-    }
-    
-    /**
-     * Restore specific table from backup
-     */
-    public function restoreTable($backupFilename, $tableName, $options = [])
-    {
-        $backupPath = storage_path("app/backups/{$backupFilename}");
-        
-        if (!file_exists($backupPath)) {
-            throw new \Exception("Backup file not found: {$backupFilename}");
-        }
-        
-        // Create table-specific backup
-        if ($options['create_backup'] ?? true) {
-            $this->backupTable($tableName);
-        }
-        
-        // Extract table data from backup
-        $tableData = $this->extractTableFromBackup($backupPath, $tableName);
-        
-        if (empty($tableData)) {
-            throw new \Exception("Table {$tableName} not found in backup");
-        }
-        
-        // Disable foreign key checks
-        DB::statement('SET FOREIGN_KEY_CHECKS=0;');
-        
-        try {
-            // Truncate table if requested
-            if ($options['truncate'] ?? false) {
-                DB::table($tableName)->truncate();
-            }
-            
-            // Import table data
-            DB::unprepared($tableData);
-            
-            // Re-enable foreign key checks
-            DB::statement('SET FOREIGN_KEY_CHECKS=1;');
-            
-            // Log restore operation
-            DB::table('restore_logs')->insert([
-                'backup_filename' => $backupFilename,
-                'restore_type' => 'table',
-                'table_name' => $tableName,
-                'status' => 'success',
-                'created_at' => now(),
-            ]);
-            
             return [
-                'status' => 'success',
-                'table' => $tableName,
-                'backup_file' => $backupFilename,
+                'status' => 'unhealthy',
+                'message' => 'Cache read/write failed',
+                'driver' => config('cache.default'),
             ];
             
         } catch (\Exception $e) {
-            // Re-enable foreign key checks
-            DB::statement('SET FOREIGN_KEY_CHECKS=1;');
+            return [
+                'status' => 'unhealthy',
+                'message' => 'Cache system error',
+                'error' => $e->getMessage(),
+            ];
+        }
+    }
+    
+    /**
+     * Check storage systems
+     */
+    protected static function checkStorage()
+    {
+        try {
+            $checks = [];
+            $disks = ['local', 'public'];
             
-            throw $e;
+            foreach ($disks as $disk) {
+                try {
+                    $testFile = 'health_check_' . time() . '.txt';
+                    $testContent = 'Health check test';
+                    
+                    // Test write
+                    Storage::disk($disk)->put($testFile, $testContent);
+                    
+                    // Test read
+                    $retrieved = Storage::disk($disk)->get($testFile);
+                    
+                    // Test delete
+                    Storage::disk($disk)->delete($testFile);
+                    
+                    $checks[$disk] = [
+                        'status' => $retrieved === $testContent ? 'healthy' : 'unhealthy',
+                        'writable' => true,
+                        'readable' => true,
+                    ];
+                    
+                } catch (\Exception $e) {
+                    $checks[$disk] = [
+                        'status' => 'unhealthy',
+                        'error' => $e->getMessage(),
+                        'writable' => false,
+                        'readable' => false,
+                    ];
+                }
+            }
+            
+            $allHealthy = collect($checks)->every(fn($check) => $check['status'] === 'healthy');
+            
+            return [
+                'status' => $allHealthy ? 'healthy' : 'unhealthy',
+                'message' => $allHealthy ? 'All storage disks accessible' : 'Some storage disks have issues',
+                'disks' => $checks,
+            ];
+            
+        } catch (\Exception $e) {
+            return [
+                'status' => 'unhealthy',
+                'message' => 'Storage check failed',
+                'error' => $e->getMessage(),
+            ];
         }
     }
     
     /**
-     * Create pre-restore backup
+     * Check external API connectivity
      */
-    protected function createPreRestoreBackup()
+    protected static function checkExternalApis()
     {
-        $timestamp = now()->format('Y-m-d_H-i-s');
-        $filename = "pre_restore_backup_{$timestamp}.sql";
+        $apis = [
+            'google_oauth' => [
+                'url' => 'https://www.googleapis.com/oauth2/v1/tokeninfo',
+                'timeout' => 5,
+            ],
+            'google_maps' => [
+                'url' => 'https://maps.googleapis.com/maps/api/geocode/json',
+                'timeout' => 5,
+            ],
+        ];
         
-        $config = config('database.connections.' . config('database.default'));
+        $results = [];
         
-        $command = sprintf(
-            'mysqldump --host=%s --port=%s --user=%s --password=%s --single-transaction %s > %s',
-            $config['host'],
-            $config['port'] ?? 3306,
-            $config['username'],
-            $config['password'],
-            $config['database'],
-            storage_path("app/backups/{$filename}")
-        );
-        
-        exec($command);
-        
-        return $filename;
-    }
-    
-    /**
-     * Backup specific table
-     */
-    protected function backupTable($tableName)
-    {
-        $timestamp = now()->format('Y-m-d_H-i-s');
-        $filename = "pre_restore_{$tableName}_{$timestamp}.sql";
-        
-        $config = config('database.connections.' . config('database.default'));
-        
-        $command = sprintf(
-            'mysqldump --host=%s --port=%s --user=%s --password=%s --single-transaction %s %s > %s',
-            $config['host'],
-            $config['port'] ?? 3306,
-            $config['username'],
-            $config['password'],
-            $config['database'],
-            $tableName,
-            storage_path("app/backups/{$filename}")
-        );
-        
-        exec($command);
-        
-        return $filename;
-    }
-    
-    /**
-     * Decompress backup file
-     */
-    protected function decompressBackup($compressedPath)
-    {
-        $decompressedPath = str_replace('.gz', '', $compressedPath);
-        
-        $command = "gunzip -c {$compressedPath} > {$decompressedPath}";
-        exec($command);
-        
-        return $decompressedPath;
-    }
-    
-    /**
-     * Extract specific table from backup
-     */
-    protected function extractTableFromBackup($backupPath, $tableName)
-    {
-        $content = file_get_contents($backupPath);
-        
-        // Find table creation and data
-        $pattern = "/DROP TABLE IF EXISTS `{$tableName}`;.*?UNLOCK TABLES;/s";
-        
-        preg_match($pattern, $content, $matches);
-        
-        return $matches[0] ?? '';
-    }
-    
-    /**
-     * Clear application cache after restore
-     */
-    protected function clearApplicationCache()
-    {
-        Artisan::call('cache:clear');
-        Artisan::call('config:clear');
-        Artisan::call('route:clear');
-        Artisan::call('view:clear');
-    }
-    
-    /**
-     * List available backups
-     */
-    public function listAvailableBackups()
-    {
-        return DB::table('backup_logs')
-                 ->orderBy('created_at', 'desc')
-                 ->get()
-                 ->map(function ($backup) {
-                     $backup->size_formatted = $this->formatBytes($backup->size);
-                     return $backup;
-                 });
-    }
-    
-    /**
-     * Validate backup file integrity
-     */
-    public function validateBackup($backupFilename)
-    {
-        $backupPath = storage_path("app/backups/{$backupFilename}");
-        
-        if (!file_exists($backupPath)) {
-            return ['valid' => false, 'error' => 'File not found'];
+        foreach ($apis as $name => $config) {
+            try {
+                $start = microtime(true);
+                $response = Http::timeout($config['timeout'])->get($config['url']);
+                $responseTime = (microtime(true) - $start) * 1000;
+                
+                $results[$name] = [
+                    'status' => $response->successful() ? 'healthy' : 'unhealthy',
+                    'response_time_ms' => round($responseTime, 2),
+                    'http_code' => $response->status(),
+                ];
+                
+            } catch (\Exception $e) {
+                $results[$name] = [
+                    'status' => 'unhealthy',
+                    'error' => $e->getMessage(),
+                ];
+            }
         }
         
-        // Basic file checks
-        $fileSize = filesize($backupPath);
-        
-        if ($fileSize === 0) {
-            return ['valid' => false, 'error' => 'Empty file'];
-        }
-        
-        // Check if it's a valid SQL file (basic check)
-        $handle = fopen($backupPath, 'r');
-        $firstLine = fgets($handle);
-        fclose($handle);
-        
-        if (!str_contains($firstLine, 'mysqldump') && !str_contains($firstLine, 'CREATE') && !str_contains($firstLine, 'INSERT')) {
-            return ['valid' => false, 'error' => 'Invalid SQL file format'];
-        }
+        $allHealthy = collect($results)->every(fn($result) => $result['status'] === 'healthy');
         
         return [
-            'valid' => true,
-            'size' => $fileSize,
-            'size_formatted' => $this->formatBytes($fileSize),
+            'status' => $allHealthy ? 'healthy' : 'warning',
+            'message' => $allHealthy ? 'All external APIs accessible' : 'Some external APIs unavailable',
+            'apis' => $results,
         ];
     }
     
-    protected function formatBytes($bytes, $precision = 2)
+    /**
+     * Check queue system
+     */
+    protected static function checkQueue()
     {
-        $units = ['B', 'KB', 'MB', 'GB', 'TB'];
-        
-        for ($i = 0; $bytes > 1024 && $i < count($units) - 1; $i++) {
-            $bytes /= 1024;
-        }
-        
-        return round($bytes, $precision) . ' ' . $units[$i];
-    }
-}
-```
-
-### 2. Restore Command
-
-#### Restore Command (`app/Console/Commands/DatabaseRestore.php`)
-```php
-<?php
-
-namespace App\Console\Commands;
-
-use Illuminate\Console\Command;
-use App\Services\DatabaseRestoreService;
-
-class DatabaseRestore extends Command
-{
-    protected $signature = 'backup:restore 
-                           {backup? : Backup filename to restore}
-                           {--table= : Restore specific table only}
-                           {--list : List available backups}
-                           {--validate= : Validate backup file}
-                           {--no-backup : Skip creating backup before restore}
-                           {--truncate : Truncate table before restore (for table restore)}';
-    
-    protected $description = 'Restore database from backup';
-
-    public function handle(DatabaseRestoreService $restoreService)
-    {
-        // List available backups
-        if ($this->option('list')) {
-            $this->listBackups($restoreService);
-            return 0;
-        }
-        
-        // Validate backup file
-        if ($validateFile = $this->option('validate')) {
-            $this->validateBackup($restoreService, $validateFile);
-            return 0;
-        }
-        
-        $backupFile = $this->argument('backup');
-        
-        if (!$backupFile) {
-            $this->error('Please provide a backup filename or use --list to see available backups');
-            return 1;
-        }
-        
-        // Confirm restore operation
-        if (!$this->confirmRestore($backupFile)) {
-            $this->info('Restore operation cancelled');
-            return 0;
-        }
-        
-        $this->info('🔄 Starting restore operation...');
-        
         try {
-            $options = [
-                'create_backup' => !$this->option('no-backup'),
-                'truncate' => $this->option('truncate'),
-            ];
+            // Check failed jobs count
+            $failedJobs = DB::table('failed_jobs')->count();
             
-            if ($table = $this->option('table')) {
-                // Restore specific table
-                $result = $restoreService->restoreTable($backupFile, $table, $options);
-                $this->info("✅ Table '{$table}' restored successfully from {$backupFile}");
-            } else {
-                // Full database restore
-                $result = $restoreService->restoreFromBackup($backupFile, $options);
-                $this->info("✅ Database restored successfully from {$backupFile}");
+            // Check jobs table if it exists
+            $pendingJobs = 0;
+            if (Schema::hasTable('jobs')) {
+                $pendingJobs = DB::table('jobs')->count();
             }
             
-            return 0;
+            $status = 'healthy';
+            $message = 'Queue system operational';
             
-        } catch (\Exception $e) {
-            $this->error("Restore failed: " . $e->getMessage());
-            return 1;
-        }
-    }
-    
-    protected function listBackups(DatabaseRestoreService $restoreService)
-    {
-        $backups = $restoreService->listAvailableBackups();
-        
-        if ($backups->isEmpty()) {
-            $this->warn('No backups found');
-            return;
-        }
-        
-        $this->info('📋 Available Backups:');
-        
-        $tableData = $backups->map(function ($backup) {
+            if ($failedJobs > 10) {
+                $status = 'warning';
+                $message = 'High number of failed jobs';
+            }
+            
+            if ($pendingJobs > 100) {
+                $status = 'warning';
+                $message = 'High number of pending jobs';
+            }
+            
             return [
-                $backup->filename,
-                $backup->type,
-                $backup->size_formatted,
-                $backup->created_at,
+                'status' => $status,
+                'message' => $message,
+                'failed_jobs' => $failedJobs,
+                'pending_jobs' => $pendingJobs,
+                'driver' => config('queue.default'),
             ];
-        })->toArray();
-        
-        $this->table(
-            ['Filename', 'Type', 'Size', 'Created'],
-            $tableData
-        );
-    }
-    
-    protected function validateBackup(DatabaseRestoreService $restoreService, $filename)
-    {
-        $this->info("🔍 Validating backup: {$filename}");
-        
-        $validation = $restoreService->validateBackup($filename);
-        
-        if ($validation['valid']) {
-            $this->info("✅ Backup file is valid");
-            $this->line("Size: {$validation['size_formatted']}");
-        } else {
-            $this->error("❌ Backup file is invalid: {$validation['error']}");
-        }
-    }
-    
-    protected function confirmRestore($backupFile)
-    {
-        $this->warn('⚠️  WARNING: This operation will overwrite your current database!');
-        $this->line("Backup file: {$backupFile}");
-        
-        return $this->confirm('Are you sure you want to proceed with the restore?');
-    }
-}
-```
-
-## 📅 Automated Backup Scheduling
-
-### 1. Backup Scheduler
-
-#### Backup Schedule (`app/Console/Kernel.php`)
-```php
-<?php
-
-namespace App\Console;
-
-use Illuminate\Console\Scheduling\Schedule;
-use Illuminate\Foundation\Console\Kernel as ConsoleKernel;
-
-class Kernel extends ConsoleKernel
-{
-    protected function schedule(Schedule $schedule)
-    {
-        // Daily full database backup at 2 AM
-        $schedule->command('backup:database --type=full --description="Daily automated backup"')
-                 ->dailyAt('02:00')
-                 ->withoutOverlapping()
-                 ->onFailure(function () {
-                     // Send notification on failure
-                     \Log::error('Daily database backup failed');
-                 });
-        
-        // Hourly incremental backup during business hours
-        $schedule->command('backup:database --type=incremental')
-                 ->hourly()
-                 ->between('08:00', '18:00')
-                 ->weekdays()
-                 ->withoutOverlapping();
-        
-        // Weekly file backup on Sundays at 3 AM
-        $schedule->command('backup:files --type=full --sync')
-                 ->weekly()
-                 ->sundays()
-                 ->at('03:00')
-                 ->withoutOverlapping();
-        
-        // Daily cleanup of old backups
-        $schedule->call(function () {
-            app(\App\Services\DatabaseBackupService::class)->cleanOldBackups();
-            app(\App\Services\FileBackupService::class)->cleanOldFileBackups();
-        })->dailyAt('04:00');
-        
-        // Monthly full system backup
-        $schedule->command('backup:full-system')
-                 ->monthlyOn(1, '01:00')
-                 ->withoutOverlapping();
-    }
-}
-```
-
-### 2. Full System Backup Command
-
-#### Full System Backup (`app/Console/Commands/FullSystemBackup.php`)
-```php
-<?php
-
-namespace App\Console\Commands;
-
-use Illuminate\Console\Command;
-use App\Services\DatabaseBackupService;
-use App\Services\FileBackupService;
-
-class FullSystemBackup extends Command
-{
-    protected $signature = 'backup:full-system {--sync : Sync to remote storage}';
-    protected $description = 'Create complete system backup (database + files)';
-
-    public function handle(DatabaseBackupService $dbBackup, FileBackupService $fileBackup)
-    {
-        $this->info('🚀 Starting full system backup...');
-        
-        $timestamp = now()->format('Y-m-d_H-i-s');
-        $results = [];
-        
-        try {
-            // Database backup
-            $this->line('📊 Creating database backup...');
-            $dbResult = $dbBackup->createFullBackup("Full system backup - {$timestamp}");
-            $results['database'] = $dbResult;
-            $this->info("✅ Database backup: {$dbResult['filename']}");
-            
-            // File backup
-            $this->line('📁 Creating file backup...');
-            $fileResult = $fileBackup->createFileBackup();
-            $results['files'] = $fileResult;
-            $this->info("✅ File backup: {$fileResult['filename']}");
-            
-            // Sync to remote if requested
-            if ($this->option('sync')) {
-                $this->line('🌩️  Syncing to remote storage...');
-                $syncResult = $fileBackup->syncToRemoteStorage('backups');
-                $results['sync'] = $syncResult;
-                $this->info("✅ Synced {$syncResult['synced_files']} files");
-            }
-            
-            // Summary
-            $this->newLine();
-            $this->info('📋 Backup Summary:');
-            $this->table(
-                ['Component', 'Filename', 'Size'],
-                [
-                    ['Database', $dbResult['filename'], $this->formatBytes($dbResult['size'])],
-                    ['Files', $fileResult['filename'], $this->formatBytes($fileResult['size'])],
-                ]
-            );
-            
-            $totalSize = $dbResult['size'] + $fileResult['size'];
-            $this->info("Total backup size: " . $this->formatBytes($totalSize));
-            
-            return 0;
             
         } catch (\Exception $e) {
-            $this->error("Full system backup failed: " . $e->getMessage());
-            return 1;
+            return [
+                'status' => 'unhealthy',
+                'message' => 'Queue check failed',
+                'error' => $e->getMessage(),
+            ];
         }
     }
     
-    protected function formatBytes($bytes, $precision = 2)
+    /**
+     * Check memory usage
+     */
+    protected static function checkMemoryUsage()
     {
-        $units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        $memoryUsage = memory_get_usage(true);
+        $memoryLimit = self::convertToBytes(ini_get('memory_limit'));
+        $memoryPercentage = ($memoryUsage / $memoryLimit) * 100;
         
-        for ($i = 0; $bytes > 1024 && $i < count($units) - 1; $i++) {
-            $bytes /= 1024;
+        $status = 'healthy';
+        $message = 'Memory usage normal';
+        
+        if ($memoryPercentage > 80) {
+            $status = 'warning';
+            $message = 'High memory usage';
         }
         
-        return round($bytes, $precision) . ' ' . $units[$i];
+        if ($memoryPercentage > 95) {
+            $status = 'unhealthy';
+            $message = 'Critical memory usage';
+        }
+        
+        return [
+            'status' => $status,
+            'message' => $message,
+            'memory_usage_mb' => round($memoryUsage / 1024 / 1024, 2),
+            'memory_limit_mb' => round($memoryLimit / 1024 / 1024, 2),
+            'memory_percentage' => round($memoryPercentage, 2),
+        ];
+    }
+    
+    /**
+     * Check disk space
+     */
+    protected static function checkDiskSpace()
+    {
+        $path = storage_path();
+        $totalSpace = disk_total_space($path);
+        $freeSpace = disk_free_space($path);
+        $usedPercentage = (($totalSpace - $freeSpace) / $totalSpace) * 100;
+        
+        $status = 'healthy';
+        $message = 'Disk space sufficient';
+        
+        if ($usedPercentage > 80) {
+            $status = 'warning';
+            $message = 'Disk space running low';
+        }
+        
+        if ($usedPercentage > 95) {
+            $status = 'unhealthy';
+            $message = 'Critical disk space';
+        }
+        
+        return [
+            'status' => $status,
+            'message' => $message,
+            'total_gb' => round($totalSpace / 1024 / 1024 / 1024, 2),
+            'free_gb' => round($freeSpace / 1024 / 1024 / 1024, 2),
+            'used_percentage' => round($usedPercentage, 2),
+        ];
+    }
+    
+    /**
+     * Measure database query time
+     */
+    protected static function measureQueryTime()
+    {
+        $start = microtime(true);
+        DB::table('users')->count();
+        return (microtime(true) - $start) * 1000;
+    }
+    
+    /**
+     * Convert string memory limit to bytes
+     */
+    protected static function convertToBytes($value)
+    {
+        $unit = strtolower(substr($value, -1));
+        $value = (int) $value;
+        
+        switch ($unit) {
+            case 'g':
+                $value *= 1024;
+            case 'm':
+                $value *= 1024;
+            case 'k':
+                $value *= 1024;
+        }
+        
+        return $value;
+    }
+    
+    /**
+     * Generate health summary
+     */
+    protected static function generateHealthSummary($checks)
+    {
+        $healthy = collect($checks)->filter(fn($check) => $check['status'] === 'healthy')->count();
+        $warning = collect($checks)->filter(fn($check) => $check['status'] === 'warning')->count();
+        $unhealthy = collect($checks)->filter(fn($check) => $check['status'] === 'unhealthy')->count();
+        
+        return [
+            'total_checks' => count($checks),
+            'healthy' => $healthy,
+            'warning' => $warning,
+            'unhealthy' => $unhealthy,
+        ];
     }
 }
 ```
 
-## 🔧 Configuration & Setup
+### 2. Health Check Endpoint
 
-### 1. Backup Configuration
-
-#### Backup Config (`config/backup.php`)
+#### Health Check Controller (`app/Http/Controllers/HealthController.php`)
 ```php
 <?php
+
+namespace App\Http\Controllers;
+
+use Illuminate\Http\Request;
+use App\Services\HealthCheckService;
+
+class HealthController extends Controller
+{
+    /**
+     * Get application health status
+     */
+    public function check()
+    {
+        $health = HealthCheckService::performHealthCheck();
+        
+        $httpStatus = match($health['status']) {
+            'healthy' => 200,
+            'warning' => 200, // Still operational
+            'unhealthy' => 503, // Service unavailable
+            default => 200,
+        };
+        
+        return response()->json($health, $httpStatus);
+    }
+    
+    /**
+     * Simple ping endpoint
+     */
+    public function ping()
+    {
+        return response()->json([
+            'status' => 'ok',
+            'timestamp' => now()->toISOString(),
+            'service' => 'barbershop-api',
+        ]);
+    }
+    
+    /**
+     * Get detailed health metrics
+     */
+    public function metrics()
+    {
+        $health = HealthCheckService::performHealthCheck();
+        
+        // Add additional metrics
+        $metrics = [
+            'health' => $health,
+            'system' => [
+                'php_version' => PHP_VERSION,
+                'laravel_version' => app()->version(),
+                'server_time' => now()->toISOString(),
+                'timezone' => config('app.timezone'),
+                'environment' => app()->environment(),
+            ],
+            'performance' => [
+                'memory_usage' => memory_get_usage(true),
+                'memory_peak' => memory_get_peak_usage(true),
+                'execution_time' => microtime(true) - LARAVEL_START,
+            ],
+        ];
+        
+        return response()->json($metrics);
+    }
+}
+```
+
+## 📊 Performance Monitoring
+
+### 1. Performance Metrics Collector
+
+#### Metrics Collector (`app/Services/MetricsCollectorService.php`)
+```php
+<?php
+
+namespace App\Services;
+
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Cache;
+
+class MetricsCollectorService
+{
+    /**
+     * Collect and store performance metrics
+     */
+    public static function collectMetrics()
+    {
+        $metrics = [
+            'timestamp' => now(),
+            'response_times' => self::getResponseTimeMetrics(),
+            'database_metrics' => self::getDatabaseMetrics(),
+            'cache_metrics' => self::getCacheMetrics(),
+            'user_metrics' => self::getUserMetrics(),
+            'business_metrics' => self::getBusinessMetrics(),
+            'system_metrics' => self::getSystemMetrics(),
+        ];
+        
+        // Store metrics
+        self::storeMetrics($metrics);
+        
+        return $metrics;
+    }
+    
+    /**
+     * Get response time metrics
+     */
+    protected static function getResponseTimeMetrics()
+    {
+        $timeframe = now()->subHour();
+        
+        return DB::table('performance_metrics')
+                 ->where('metric', 'page_load_time')
+                 ->where('created_at', '>=', $timeframe)
+                 ->selectRaw('
+                     AVG(value) as avg_response_time,
+                     MIN(value) as min_response_time,
+                     MAX(value) as max_response_time,
+                     COUNT(*) as total_requests,
+                     COUNT(CASE WHEN value > 1000 THEN 1 END) as slow_requests
+                 ')
+                 ->first();
+    }
+    
+    /**
+     * Get database performance metrics
+     */
+    protected static function getDatabaseMetrics()
+    {
+        $timeframe = now()->subHour();
+        
+        $queryMetrics = DB::table('performance_metrics')
+                         ->where('metric', 'query_time')
+                         ->where('created_at', '>=', $timeframe)
+                         ->selectRaw('
+                             AVG(value) as avg_query_time,
+                             MAX(value) as max_query_time,
+                             COUNT(*) as total_queries,
+                             COUNT(CASE WHEN value > 1000 THEN 1 END) as slow_queries
+                         ')
+                         ->first();
+        
+        // Get connection pool info
+        $connections = [
+            'active' => DB::getConnections(),
+            'default' => config('database.default'),
+        ];
+        
+        return [
+            'queries' => $queryMetrics,
+            'connections' => $connections,
+        ];
+    }
+    
+    /**
+     * Get cache performance metrics
+     */
+    protected static function getCacheMetrics()
+    {
+        // Simulate cache metrics (implement based on your cache driver)
+        return [
+            'driver' => config('cache.default'),
+            'hit_rate' => Cache::get('cache_hit_rate', 0),
+            'miss_rate' => Cache::get('cache_miss_rate', 0),
+            'memory_usage' => Cache::get('cache_memory_usage', 0),
+        ];
+    }
+    
+    /**
+     * Get user activity metrics
+     */
+    protected static function getUserMetrics()
+    {
+        $timeframe = now()->subDay();
+        
+        return [
+            'active_users_24h' => DB::table('users')
+                                   ->where('last_login_at', '>=', $timeframe)
+                                   ->count(),
+            
+            'new_users_24h' => DB::table('users')
+                             ->where('created_at', '>=', $timeframe)
+                             ->count(),
+            
+            'total_users' => DB::table('users')->count(),
+            
+            'admin_logins_24h' => DB::table('security_audit_log')
+                                ->where('event', 'admin_login')
+                                ->where('created_at', '>=', $timeframe)
+                                ->count(),
+        ];
+    }
+    
+    /**
+     * Get business metrics
+     */
+    protected static function getBusinessMetrics()
+    {
+        $timeframe = now()->subDay();
+        
+        return [
+            'new_reviews_24h' => DB::table('reviews')
+                               ->where('created_at', '>=', $timeframe)
+                               ->count(),
+            
+            'points_earned_24h' => DB::table('history_points')
+                                 ->where('type', 'earned')
+                                 ->where('created_at', '>=', $timeframe)
+                                 ->sum('points'),
+            
+            'points_redeemed_24h' => DB::table('history_points')
+                                   ->where('type', 'redeemed')
+                                   ->where('created_at', '>=', $timeframe)
+                                   ->sum('points'),
+            
+            'active_stores' => DB::table('stores')
+                             ->where('is_active', true)
+                             ->count(),
+            
+            'avg_rating' => DB::table('reviews')
+                          ->where('created_at', '>=', $timeframe)
+                          ->avg('rating'),
+        ];
+    }
+    
+    /**
+     * Get system metrics
+     */
+    protected static function getSystemMetrics()
+    {
+        return [
+            'memory_usage' => memory_get_usage(true),
+            'memory_peak' => memory_get_peak_usage(true),
+            'cpu_usage' => self::getCpuUsage(),
+            'disk_usage' => self::getDiskUsage(),
+            'load_average' => self::getLoadAverage(),
+        ];
+    }
+    
+    /**
+     * Store metrics in database
+     */
+    protected static function storeMetrics($metrics)
+    {
+        DB::table('system_metrics')->insert([
+            'timestamp' => $metrics['timestamp'],
+            'metrics' => json_encode($metrics),
+            'created_at' => now(),
+        ]);
+        
+        // Clean old metrics (keep 30 days)
+        DB::table('system_metrics')
+          ->where('created_at', '<', now()->subDays(30))
+          ->delete();
+    }
+    
+    /**
+     * Get CPU usage (Linux/Unix)
+     */
+    protected static function getCpuUsage()
+    {
+        if (PHP_OS_FAMILY === 'Linux') {
+            $load = sys_getloadavg();
+            return $load ? $load[0] : 0;
+        }
+        
+        return 0; // Not available on this system
+    }
+    
+    /**
+     * Get disk usage
+     */
+    protected static function getDiskUsage()
+    {
+        $path = storage_path();
+        $total = disk_total_space($path);
+        $free = disk_free_space($path);
+        
+        return [
+            'total' => $total,
+            'free' => $free,
+            'used' => $total - $free,
+            'percentage' => (($total - $free) / $total) * 100,
+        ];
+    }
+    
+    /**
+     * Get system load average
+     */
+    protected static function getLoadAverage()
+    {
+        if (function_exists('sys_getloadavg')) {
+            return sys_getloadavg();
+        }
+        
+        return [0, 0, 0];
+    }
+    
+    /**
+     * Get metrics for dashboard
+     */
+    public static function getDashboardMetrics($hours = 24)
+    {
+        $timeframe = now()->subHours($hours);
+        
+        $metrics = DB::table('system_metrics')
+                    ->where('created_at', '>=', $timeframe)
+                    ->orderBy('created_at', 'desc')
+                    ->get()
+                    ->map(function ($record) {
+                        $data = json_decode($record->metrics, true);
+                        return [
+                            'timestamp' => $record->timestamp,
+                            'response_time' => $data['response_times']->avg_response_time ?? 0,
+                            'memory_usage' => $data['system_metrics']['memory_usage'] ?? 0,
+                            'cpu_usage' => $data['system_metrics']['cpu_usage'] ?? 0,
+                            'active_users' => $data['user_metrics']['active_users_24h'] ?? 0,
+                        ];
+                    });
+        
+        return $metrics;
+    }
+}
+```
+
+## 🚨 Error Tracking & Logging
+
+### 1. Advanced Error Handler
+
+#### Custom Exception Handler (`app/Exceptions/Handler.php`)
+```php
+<?php
+
+namespace App\Exceptions;
+
+use Illuminate\Foundation\Exceptions\Handler as ExceptionHandler;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\DB;
+use Throwable;
+
+class Handler extends ExceptionHandler
+{
+    protected $dontReport = [
+        //
+    ];
+
+    protected $dontFlash = [
+        'current_password',
+        'password',
+        'password_confirmation',
+    ];
+
+    public function register()
+    {
+        $this->reportable(function (Throwable $e) {
+            $this->logErrorToDatabase($e);
+        });
+    }
+
+    /**
+     * Log error to database for tracking
+     */
+    protected function logErrorToDatabase(Throwable $exception)
+    {
+        try {
+            $request = request();
+            
+            DB::table('error_logs')->insert([
+                'exception_class' => get_class($exception),
+                'message' => $exception->getMessage(),
+                'file' => $exception->getFile(),
+                'line' => $exception->getLine(),
+                'trace' => $exception->getTraceAsString(),
+                'url' => $request->fullUrl(),
+                'method' => $request->method(),
+                'ip_address' => $request->ip(),
+                'user_agent' => $request->userAgent(),
+                'user_id' => auth()->id(),
+                'session_id' => session()->getId(),
+                'context' => json_encode([
+                    'request_data' => $request->except(['password', 'password_confirmation']),
+                    'headers' => $request->headers->all(),
+                    'server' => $_SERVER,
+                ]),
+                'severity' => $this->getSeverity($exception),
+                'created_at' => now(),
+            ]);
+            
+            // Send critical errors to monitoring service
+            if ($this->isCritical($exception)) {
+                $this->notifyCriticalError($exception);
+            }
+            
+        } catch (\Exception $e) {
+            // Don't let error logging break the application
+            Log::error('Failed to log error to database: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * Determine error severity
+     */
+    protected function getSeverity(Throwable $exception)
+    {
+        if ($exception instanceof \Error) {
+            return 'critical';
+        }
+        
+        if ($exception instanceof \Illuminate\Database\QueryException) {
+            return 'high';
+        }
+        
+        if ($exception instanceof \Illuminate\Auth\AuthenticationException) {
+            return 'medium';
+        }
+        
+        if ($exception instanceof \Illuminate\Validation\ValidationException) {
+            return 'low';
+        }
+        
+        return 'medium';
+    }
+
+    /**
+     * Check if error is critical
+     */
+    protected function isCritical(Throwable $exception)
+    {
+        return in_array(get_class($exception), [
+            \Error::class,
+            \ParseError::class,
+            \TypeError::class,
+            \Illuminate\Database\QueryException::class,
+        ]);
+    }
+
+    /**
+     * Notify about critical errors
+     */
+    protected function notifyCriticalError(Throwable $exception)
+    {
+        // Send to external monitoring service (e.g., Sentry, Bugsnag)
+        // Send email/Slack notification
+        // Log to external log service
+        
+        Log::critical('Critical error occurred', [
+            'exception' => get_class($exception),
+            'message' => $exception->getMessage(),
+            'file' => $exception->getFile(),
+            'line' => $exception->getLine(),
+            'url' => request()->fullUrl(),
+            'user_id' => auth()->id(),
+        ]);
+    }
+
+    /**
+     * Custom error response for API
+     */
+    public function render($request, Throwable $exception)
+    {
+        if ($request->expectsJson()) {
+            return $this->handleApiException($request, $exception);
+        }
+
+        return parent::render($request, $exception);
+    }
+
+    /**
+     * Handle API exceptions
+     */
+    protected function handleApiException($request, Throwable $exception)
+    {
+        $status = 500;
+        $message = 'An error occurred';
+
+        if ($exception instanceof \Illuminate\Validation\ValidationException) {
+            $status = 422;
+            $message = 'Validation failed';
+        } elseif ($exception instanceof \Illuminate\Auth\AuthenticationException) {
+            $status = 401;
+            $message = 'Unauthenticated';
+        } elseif ($exception instanceof \Illuminate\Auth\Access\AuthorizationException) {
+            $status = 403;
+            $message = 'Unauthorized';
+        } elseif ($exception instanceof \Symfony\Component\HttpKernel\Exception\NotFoundHttpException) {
+            $status = 404;
+            $message = 'Not found';
+        }
+
+        $response = [
+            'error' => true,
+            'message' => $message,
+            'status_code' => $status,
+        ];
+
+        if (config('app.debug')) {
+            $response['debug'] = [
+                'exception' => get_class($exception),
+                'file' => $exception->getFile(),
+                'line' => $exception->getLine(),
+                'trace' => $exception->getTraceAsString(),
+            ];
+        }
+
+        return response()->json($response, $status);
+    }
+}
+```
+
+### 2. Logging Configuration
+
+#### Advanced Logging Config (`config/logging.php`)
+```php
+<?php
+
+use Monolog\Handler\NullHandler;
+use Monolog\Handler\StreamHandler;
+use Monolog\Handler\SyslogUdpHandler;
+use Monolog\Processor\PsrLogMessageProcessor;
 
 return [
-    'backup' => [
-        'name' => env('BACKUP_NAME', env('APP_NAME', 'barbershop')),
-        
-        'source' => [
-            'files' => [
-                'include' => [
-                    base_path(),
-                ],
-                'exclude' => [
-                    base_path('vendor'),
-                    base_path('node_modules'),
-                    base_path('storage/logs'),
-                    base_path('storage/framework/cache'),
-                    base_path('storage/framework/sessions'),
-                    base_path('storage/framework/views'),
-                ],
-                'follow_links' => false,
-                'ignore_unreadable_directories' => false,
-                'relative_path' => null,
-            ],
-            
-            'databases' => [
-                'mysql',
-            ],
-        ],
-        
-        'database_dump_compressor' => \Spatie\DbDumper\Compressors\GzipCompressor::class,
-        
-        'database_dump_file_extension' => '',
-        
-        'destination' => [
-            'filename_prefix' => '',
-            'disks' => [
-                'local',
-                's3', // If using cloud storage
-            ],
-        ],
-        
-        'temporary_directory' => storage_path('app/backup-temp'),
-        
-        'password' => env('BACKUP_PASSWORD'),
-        
-        'encryption' => 'default',
+    'default' => env('LOG_CHANNEL', 'stack'),
+
+    'deprecations' => [
+        'channel' => env('LOG_DEPRECATIONS_CHANNEL', 'null'),
+        'trace' => false,
     ],
-    
-    'notifications' => [
-        'notifications' => [
-            \Spatie\Backup\Notifications\Notifications\BackupHasFailed::class => ['mail'],
-            \Spatie\Backup\Notifications\Notifications\UnhealthyBackupWasFound::class => ['mail'],
-            \Spatie\Backup\Notifications\Notifications\CleanupHasFailed::class => ['mail'],
-            \Spatie\Backup\Notifications\Notifications\BackupWasSuccessful::class => ['mail'],
-            \Spatie\Backup\Notifications\Notifications\HealthyBackupWasFound::class => ['mail'],
-            \Spatie\Backup\Notifications\Notifications\CleanupWasSuccessful::class => ['mail'],
+
+    'channels' => [
+        'stack' => [
+            'driver' => 'stack',
+            'channels' => ['single', 'slack'],
+            'ignore_exceptions' => false,
         ],
-        
-        'notifiable' => \Spatie\Backup\Notifications\Notifiable::class,
-        
-        'mail' => [
-            'to' => env('BACKUP_MAIL_TO', 'admin@barbershop.com'),
-            'from' => [
-                'address' => env('MAIL_FROM_ADDRESS', 'hello@example.com'),
-                'name' => env('MAIL_FROM_NAME', 'Example'),
-            ],
+
+        'single' => [
+            'driver' => 'single',
+            'path' => storage_path('logs/laravel.log'),
+            'level' => env('LOG_LEVEL', 'debug'),
+            'replace_placeholders' => true,
         ],
-        
+
+        'daily' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/laravel.log'),
+            'level' => env('LOG_LEVEL', 'debug'),
+            'days' => 14,
+            'replace_placeholders' => true,
+        ],
+
+        // Separate channel for errors
+        'errors' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/errors.log'),
+            'level' => 'error',
+            'days' => 30,
+        ],
+
+        // Separate channel for security events
+        'security' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/security.log'),
+            'level' => 'info',
+            'days' => 90,
+        ],
+
+        // Performance monitoring
+        'performance' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/performance.log'),
+            'level' => 'info',
+            'days' => 7,
+        ],
+
+        // Business logic events
+        'business' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/business.log'),
+            'level' => 'info',
+            'days' => 30,
+        ],
+
         'slack' => [
-            'webhook_url' => env('BACKUP_SLACK_WEBHOOK_URL'),
-            'channel' => env('BACKUP_SLACK_CHANNEL'),
-            'username' => env('BACKUP_SLACK_USERNAME'),
-            'icon' => env('BACKUP_SLACK_ICON'),
+            'driver' => 'slack',
+            'url' => env('LOG_SLACK_WEBHOOK_URL'),
+            'username' => 'Barbershop Bot',
+            'emoji' => ':boom:',
+            'level' => env('LOG_SLACK_LEVEL', 'critical'),
         ],
-        
-        'discord' => [
-            'webhook_url' => env('BACKUP_DISCORD_WEBHOOK_URL'),
-            'username' => env('BACKUP_DISCORD_USERNAME'),
-            'avatar_url' => env('BACKUP_DISCORD_AVATAR_URL'),
-        ],
-    ],
-    
-    'monitor_backups' => [
-        [
-            'name' => env('BACKUP_NAME', env('APP_NAME', 'barbershop')),
-            'disks' => ['local'],
-            'health_checks' => [
-                \Spatie\Backup\Tasks\Monitor\HealthChecks\MaximumAgeInDays::class => 1,
-                \Spatie\Backup\Tasks\Monitor\HealthChecks\MaximumStorageInMegabytes::class => 5000,
+
+        'papertrail' => [
+            'driver' => 'monolog',
+            'level' => env('LOG_LEVEL', 'debug'),
+            'handler' => env('LOG_PAPERTRAIL_HANDLER', SyslogUdpHandler::class),
+            'handler_with' => [
+                'host' => env('PAPERTRAIL_URL'),
+                'port' => env('PAPERTRAIL_PORT'),
+                'connectionString' => 'tls://'.env('PAPERTRAIL_URL').':'.env('PAPERTRAIL_PORT'),
             ],
+            'processors' => [PsrLogMessageProcessor::class],
         ],
-    ],
-    
-    'cleanup' => [
-        'strategy' => \Spatie\Backup\Tasks\Cleanup\Strategies\DefaultStrategy::class,
-        
-        'default_strategy' => [
-            'keep_all_backups_for_days' => 7,
-            'keep_daily_backups_for_days' => 16,
-            'keep_weekly_backups_for_weeks' => 8,
-            'keep_monthly_backups_for_months' => 4,
-            'keep_yearly_backups_for_years' => 2,
-            'delete_oldest_backups_when_using_more_megabytes_than' => 5000,
+
+        'stderr' => [
+            'driver' => 'monolog',
+            'level' => env('LOG_LEVEL', 'debug'),
+            'handler' => StreamHandler::class,
+            'formatter' => env('LOG_STDERR_FORMATTER'),
+            'with' => [
+                'stream' => 'php://stderr',
+            ],
+            'processors' => [PsrLogMessageProcessor::class],
+        ],
+
+        'syslog' => [
+            'driver' => 'syslog',
+            'level' => env('LOG_LEVEL', 'debug'),
+            'facility' => LOG_USER,
+            'replace_placeholders' => true,
+        ],
+
+        'errorlog' => [
+            'driver' => 'errorlog',
+            'level' => env('LOG_LEVEL', 'debug'),
+            'replace_placeholders' => true,
+        ],
+
+        'null' => [
+            'driver' => 'monolog',
+            'handler' => NullHandler::class,
+        ],
+
+        'emergency' => [
+            'path' => storage_path('logs/laravel.log'),
         ],
     ],
 ];
 ```
 
-### 2. Database Migration for Backup Logs
+### 3. Business Event Logging
 
-#### Backup Logs Migration (`database/migrations/create_backup_logs_table.php`)
+#### Business Logger Service (`app/Services/BusinessLoggerService.php`)
+```php
+<?php
+
+namespace App\Services;
+
+use Illuminate\Support\Facades\Log;
+
+class BusinessLoggerService
+{
+    /**
+     * Log user registration
+     */
+    public static function logUserRegistration($user, $method = 'email')
+    {
+        Log::channel('business')->info('User registered', [
+            'event' => 'user_registration',
+            'user_id' => $user->id,
+            'email' => $user->email,
+            'method' => $method,
+            'ip_address' => request()->ip(),
+            'user_agent' => request()->userAgent(),
+            'timestamp' => now()->toISOString(),
+        ]);
+    }
+
+    /**
+     * Log user login
+     */
+    public static function logUserLogin($user, $guard = 'web')
+    {
+        Log::channel('business')->info('User logged in', [
+            'event' => 'user_login',
+            'user_id' => $user->id,
+            'email' => $user->email,
+            'guard' => $guard,
+            'ip_address' => request()->ip(),
+            'user_agent' => request()->userAgent(),
+            'timestamp' => now()->toISOString(),
+        ]);
+    }
+
+    /**
+     * Log point transactions
+     */
+    public static function logPointTransaction($userId, $points, $type, $description = null)
+    {
+        Log::channel('business')->info('Points transaction', [
+            'event' => 'points_transaction',
+            'user_id' => $userId,
+            'points' => $points,
+            'type' => $type,
+            'description' => $description,
+            'balance_after' => self::getUserPointBalance($userId),
+            'timestamp' => now()->toISOString(),
+        ]);
+    }
+
+    /**
+     * Log review submission
+     */
+    public static function logReviewSubmission($review)
+    {
+        Log::channel('business')->info('Review submitted', [
+            'event' => 'review_submission',
+            'review_id' => $review->id,
+            'user_id' => $review->user_id,
+            'store_id' => $review->store_id,
+            'rating' => $review->rating,
+            'has_comment' => !empty($review->comment),
+            'timestamp' => now()->toISOString(),
+        ]);
+    }
+
+    /**
+     * Log code redemption
+     */
+    public static function logCodeRedemption($code, $userId)
+    {
+        Log::channel('business')->info('Code redeemed', [
+            'event' => 'code_redemption',
+            'code_id' => $code->id,
+            'code' => $code->code,
+            'user_id' => $userId,
+            'points_awarded' => $code->points,
+            'timestamp' => now()->toISOString(),
+        ]);
+    }
+
+    /**
+     * Log suspicious activity
+     */
+    public static function logSuspiciousActivity($description, $data = [])
+    {
+        Log::channel('security')->warning('Suspicious activity detected', [
+            'event' => 'suspicious_activity',
+            'description' => $description,
+            'data' => $data,
+            'ip_address' => request()->ip(),
+            'user_agent' => request()->userAgent(),
+            'user_id' => auth()->id(),
+            'timestamp' => now()->toISOString(),
+        ]);
+    }
+
+    /**
+     * Log admin actions
+     */
+    public static function logAdminAction($action, $target = null, $data = [])
+    {
+        Log::channel('security')->info('Admin action', [
+            'event' => 'admin_action',
+            'action' => $action,
+            'admin_id' => auth('admin')->id(),
+            'admin_email' => auth('admin')->user()?->email,
+            'target' => $target,
+            'data' => $data,
+            'ip_address' => request()->ip(),
+            'timestamp' => now()->toISOString(),
+        ]);
+    }
+
+    /**
+     * Get user point balance
+     */
+    protected static function getUserPointBalance($userId)
+    {
+        return \DB::table('history_points')
+                  ->where('user_id', $userId)
+                  ->sum('points');
+    }
+}
+```
+
+## 🔍 Log Analysis & Reporting
+
+### 1. Log Analysis Service
+
+#### Log Analyzer (`app/Services/LogAnalysisService.php`)
+```php
+<?php
+
+namespace App\Services;
+
+use Illuminate\Support\Facades\DB;
+use Carbon\Carbon;
+
+class LogAnalysisService
+{
+    /**
+     * Get error statistics
+     */
+    public static function getErrorStatistics($days = 7)
+    {
+        $startDate = now()->subDays($days);
+        
+        return [
+            'total_errors' => DB::table('error_logs')
+                               ->where('created_at', '>=', $startDate)
+                               ->count(),
+            
+            'by_severity' => DB::table('error_logs')
+                              ->where('created_at', '>=', $startDate)
+                              ->select('severity', DB::raw('COUNT(*) as count'))
+                              ->groupBy('severity')
+                              ->get(),
+            
+            'by_exception' => DB::table('error_logs')
+                               ->where('created_at', '>=', $startDate)
+                               ->select('exception_class', DB::raw('COUNT(*) as count'))
+                               ->groupBy('exception_class')
+                               ->orderByDesc('count')
+                               ->limit(10)
+                               ->get(),
+            
+            'by_endpoint' => DB::table('error_logs')
+                              ->where('created_at', '>=', $startDate)
+                              ->select('url', DB::raw('COUNT(*) as count'))
+                              ->groupBy('url')
+                              ->orderByDesc('count')
+                              ->limit(10)
+                              ->get(),
+            
+            'trend' => self::getErrorTrend($days),
+        ];
+    }
+
+    /**
+     * Get performance insights
+     */
+    public static function getPerformanceInsights($hours = 24)
+    {
+        $startTime = now()->subHours($hours);
+        
+        $slowQueries = DB::table('performance_metrics')
+                        ->where('metric', 'query_time')
+                        ->where('value', '>', 1000) // > 1 second
+                        ->where('created_at', '>=', $startTime)
+                        ->get();
+        
+        $slowPages = DB::table('performance_metrics')
+                      ->where('metric', 'page_load_time')
+                      ->where('value', '>', 2000) // > 2 seconds
+                      ->where('created_at', '>=', $startTime)
+                      ->get();
+        
+        return [
+            'slow_queries' => $slowQueries->count(),
+            'slow_pages' => $slowPages->count(),
+            'avg_response_time' => DB::table('performance_metrics')
+                                    ->where('metric', 'page_load_time')
+                                    ->where('created_at', '>=', $startTime)
+                                    ->avg('value'),
+            'performance_trend' => self::getPerformanceTrend($hours),
+        ];
+    }
+
+    /**
+     * Get security events
+     */
+    public static function getSecurityEvents($days = 7)
+    {
+        $startDate = now()->subDays($days);
+        
+        return [
+            'failed_logins' => DB::table('security_audit_log')
+                              ->where('event', 'login_failed')
+                              ->where('created_at', '>=', $startDate)
+                              ->count(),
+            
+            'suspicious_activities' => DB::table('security_audit_log')
+                                     ->where('severity', 'warning')
+                                     ->where('created_at', '>=', $startDate)
+                                     ->count(),
+            
+            'admin_actions' => DB::table('security_audit_log')
+                             ->where('event', 'admin_action')
+                             ->where('created_at', '>=', $startDate)
+                             ->count(),
+            
+            'by_ip' => DB::table('security_audit_log')
+                        ->where('created_at', '>=', $startDate)
+                        ->select('ip_address', DB::raw('COUNT(*) as count'))
+                        ->groupBy('ip_address')
+                        ->orderByDesc('count')
+                        ->limit(10)
+                        ->get(),
+        ];
+    }
+
+    /**
+     * Get business metrics
+     */
+    public static function getBusinessMetrics($days = 30)
+    {
+        $startDate = now()->subDays($days);
+        
+        // Parse business logs (this would require log parsing)
+        // For now, return database metrics
+        
+        return [
+            'new_users' => DB::table('users')
+                            ->where('created_at', '>=', $startDate)
+                            ->count(),
+            
+            'active_users' => DB::table('users')
+                             ->where('last_login_at', '>=', $startDate)
+                             ->count(),
+            
+            'reviews_submitted' => DB::table('reviews')
+                                  ->where('created_at', '>=', $startDate)
+                                  ->count(),
+            
+            'points_earned' => DB::table('history_points')
+                             ->where('type', 'earned')
+                             ->where('created_at', '>=', $startDate)
+                             ->sum('points'),
+            
+            'points_redeemed' => DB::table('history_points')
+                               ->where('type', 'redeemed')
+                               ->where('created_at', '>=', $startDate)
+                               ->sum('points'),
+        ];
+    }
+
+    /**
+     * Generate daily report
+     */
+    public static function generateDailyReport()
+    {
+        $report = [
+            'date' => now()->toDateString(),
+            'errors' => self::getErrorStatistics(1),
+            'performance' => self::getPerformanceInsights(24),
+            'security' => self::getSecurityEvents(1),
+            'business' => self::getBusinessMetrics(1),
+            'system_health' => \App\Services\HealthCheckService::performHealthCheck(),
+        ];
+        
+        // Store report
+        DB::table('daily_reports')->insert([
+            'report_date' => now()->toDateString(),
+            'report_data' => json_encode($report),
+            'created_at' => now(),
+        ]);
+        
+        return $report;
+    }
+
+    /**
+     * Get error trend data
+     */
+    protected static function getErrorTrend($days)
+    {
+        return DB::table('error_logs')
+                 ->where('created_at', '>=', now()->subDays($days))
+                 ->select(
+                     DB::raw('DATE(created_at) as date'),
+                     DB::raw('COUNT(*) as count')
+                 )
+                 ->groupBy('date')
+                 ->orderBy('date')
+                 ->get();
+    }
+
+    /**
+     * Get performance trend data
+     */
+    protected static function getPerformanceTrend($hours)
+    {
+        return DB::table('performance_metrics')
+                 ->where('metric', 'page_load_time')
+                 ->where('created_at', '>=', now()->subHours($hours))
+                 ->select(
+                     DB::raw('DATE_FORMAT(created_at, "%Y-%m-%d %H:00:00") as hour'),
+                     DB::raw('AVG(value) as avg_time')
+                 )
+                 ->groupBy('hour')
+                 ->orderBy('hour')
+                 ->get();
+    }
+}
+```
+
+### 2. Monitoring Dashboard
+
+#### Monitoring Command (`app/Console/Commands/MonitoringReport.php`)
+```php
+<?php
+
+namespace App\Console\Commands;
+
+use Illuminate\Console\Command;
+use App\Services\LogAnalysisService;
+use App\Services\MetricsCollectorService;
+
+class MonitoringReport extends Command
+{
+    protected $signature = 'monitoring:report 
+                           {--type=daily : Report type (daily, weekly, health)}
+                           {--send-email : Send report via email}';
+    
+    protected $description = 'Generate monitoring reports';
+
+    public function handle()
+    {
+        $type = $this->option('type');
+        
+        $this->info("📊 Generating {$type} monitoring report...");
+        
+        switch ($type) {
+            case 'daily':
+                $report = $this->generateDailyReport();
+                break;
+            case 'weekly':
+                $report = $this->generateWeeklyReport();
+                break;
+            case 'health':
+                $report = $this->generateHealthReport();
+                break;
+            default:
+                $this->error('Invalid report type');
+                return 1;
+        }
+        
+        $this->displayReport($report);
+        
+        if ($this->option('send-email')) {
+            $this->sendReportEmail($report, $type);
+        }
+        
+        return 0;
+    }
+
+    protected function generateDailyReport()
+    {
+        return LogAnalysisService::generateDailyReport();
+    }
+
+    protected function generateWeeklyReport()
+    {
+        return [
+            'period' => 'Last 7 days',
+            'errors' => LogAnalysisService::getErrorStatistics(7),
+            'performance' => LogAnalysisService::getPerformanceInsights(168), // 7 days in hours
+            'security' => LogAnalysisService::getSecurityEvents(7),
+            'business' => LogAnalysisService::getBusinessMetrics(7),
+        ];
+    }
+
+    protected function generateHealthReport()
+    {
+        return \App\Services\HealthCheckService::performHealthCheck();
+    }
+
+    protected function displayReport($report)
+    {
+        if (isset($report['errors'])) {
+            $this->newLine();
+            $this->info('🚨 Error Statistics:');
+            $this->line("Total Errors: {$report['errors']['total_errors']}");
+            
+            if ($report['errors']['by_severity']->isNotEmpty()) {
+                $this->table(
+                    ['Severity', 'Count'],
+                    $report['errors']['by_severity']->map(fn($item) => [$item->severity, $item->count])
+                );
+            }
+        }
+
+        if (isset($report['performance'])) {
+            $this->newLine();
+            $this->info('⚡ Performance Metrics:');
+            $this->line("Slow Queries: {$report['performance']['slow_queries']}");
+            $this->line("Slow Pages: {$report['performance']['slow_pages']}");
+            $this->line("Avg Response Time: " . round($report['performance']['avg_response_time'], 2) . "ms");
+        }
+
+        if (isset($report['security'])) {
+            $this->newLine();
+            $this->info('🔒 Security Events:');
+            $this->line("Failed Logins: {$report['security']['failed_logins']}");
+            $this->line("Suspicious Activities: {$report['security']['suspicious_activities']}");
+            $this->line("Admin Actions: {$report['security']['admin_actions']}");
+        }
+
+        if (isset($report['business'])) {
+            $this->newLine();
+            $this->info('📈 Business Metrics:');
+            $this->line("New Users: {$report['business']['new_users']}");
+            $this->line("Active Users: {$report['business']['active_users']}");
+            $this->line("Reviews: {$report['business']['reviews_submitted']}");
+        }
+
+        if (isset($report['system_health'])) {
+            $this->newLine();
+            $this->info('🏥 System Health:');
+            $status = $report['system_health']['status'];
+            $this->line("Overall Status: " . strtoupper($status));
+            
+            if (isset($report['system_health']['summary'])) {
+                $summary = $report['system_health']['summary'];
+                $this->line("Healthy Checks: {$summary['healthy']}/{$summary['total_checks']}");
+                $this->line("Warning Checks: {$summary['warning']}");
+                $this->line("Unhealthy Checks: {$summary['unhealthy']}");
+            }
+        }
+    }
+
+    protected function sendReportEmail($report, $type)
+    {
+        // Implementation would depend on your mail setup
+        $this->info('📧 Report sent via email');
+    }
+}
+```
+
+## 📋 Database Tables
+
+### Migration for Monitoring Tables
+
+#### Monitoring Tables Migration (`database/migrations/create_monitoring_tables.php`)
 ```php
 <?php
 
@@ -1400,45 +1536,95 @@ return new class extends Migration
 {
     public function up()
     {
-        Schema::create('backup_logs', function (Blueprint $table) {
+        // Error logs table
+        Schema::create('error_logs', function (Blueprint $table) {
             $table->id();
-            $table->string('filename');
-            $table->enum('type', ['full', 'incremental', 'files', 'table']);
-            $table->bigInteger('size')->unsigned();
-            $table->text('description')->nullable();
-            $table->json('tables')->nullable();
-            $table->json('directories')->nullable();
-            $table->enum('status', ['success', 'failed', 'in_progress'])->default('success');
-            $table->text('error_message')->nullable();
-            $table->timestamps();
+            $table->string('exception_class');
+            $table->text('message');
+            $table->string('file');
+            $table->integer('line');
+            $table->longText('trace');
+            $table->string('url')->nullable();
+            $table->string('method')->nullable();
+            $table->ipAddress('ip_address')->nullable();
+            $table->text('user_agent')->nullable();
+            $table->unsignedBigInteger('user_id')->nullable();
+            $table->string('session_id')->nullable();
+            $table->json('context')->nullable();
+            $table->enum('severity', ['low', 'medium', 'high', 'critical'])->default('medium');
+            $table->timestamp('created_at');
             
-            $table->index(['type', 'created_at']);
-            $table->index(['status', 'created_at']);
+            $table->index(['severity', 'created_at']);
+            $table->index(['exception_class', 'created_at']);
+            $table->index(['user_id', 'created_at']);
         });
-        
-        Schema::create('restore_logs', function (Blueprint $table) {
+
+        // System metrics table
+        Schema::create('system_metrics', function (Blueprint $table) {
             $table->id();
-            $table->string('backup_filename');
-            $table->enum('restore_type', ['full', 'table', 'partial']);
-            $table->string('table_name')->nullable();
-            $table->enum('status', ['success', 'failed', 'in_progress']);
-            $table->text('error_message')->nullable();
-            $table->json('options')->nullable();
-            $table->timestamps();
+            $table->timestamp('timestamp');
+            $table->json('metrics');
+            $table->timestamp('created_at');
             
-            $table->index(['status', 'created_at']);
-            $table->index(['backup_filename']);
+            $table->index(['timestamp']);
+            $table->index(['created_at']);
         });
+
+        // Performance metrics table (if not exists)
+        if (!Schema::hasTable('performance_metrics')) {
+            Schema::create('performance_metrics', function (Blueprint $table) {
+                $table->id();
+                $table->string('metric');
+                $table->decimal('value', 10, 2);
+                $table->json('tags')->nullable();
+                $table->timestamp('created_at');
+                
+                $table->index(['metric', 'created_at']);
+                $table->index(['created_at']);
+            });
+        }
+
+        // Daily reports table
+        Schema::create('daily_reports', function (Blueprint $table) {
+            $table->id();
+            $table->date('report_date')->unique();
+            $table->json('report_data');
+            $table->timestamp('created_at');
+            
+            $table->index(['report_date']);
+        });
+
+        // Security audit log table (if not exists)
+        if (!Schema::hasTable('security_audit_log')) {
+            Schema::create('security_audit_log', function (Blueprint $table) {
+                $table->id();
+                $table->string('event');
+                $table->unsignedBigInteger('user_id')->nullable();
+                $table->ipAddress('ip_address');
+                $table->text('user_agent')->nullable();
+                $table->json('data')->nullable();
+                $table->enum('severity', ['info', 'warning', 'error', 'critical'])->default('info');
+                $table->timestamp('created_at');
+                
+                $table->index(['event', 'created_at']);
+                $table->index(['user_id', 'created_at']);
+                $table->index(['ip_address', 'created_at']);
+                $table->index(['severity', 'created_at']);
+            });
+        }
     }
 
     public function down()
     {
-        Schema::dropIfExists('restore_logs');
-        Schema::dropIfExists('backup_logs');
+        Schema::dropIfExists('daily_reports');
+        Schema::dropIfExists('system_metrics');
+        Schema::dropIfExists('error_logs');
+        Schema::dropIfExists('security_audit_log');
+        Schema::dropIfExists('performance_metrics');
     }
 };
 ```
 
 ---
 
-**Next**: [Monitoring & Logging](Monitoring-Logging) untuk sistem monitoring dan logging aplikasi.
+**Next**: [Troubleshooting](Troubleshooting) untuk panduan debugging dan penyelesaian masalah umum.
