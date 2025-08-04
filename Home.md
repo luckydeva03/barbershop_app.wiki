@@ -12,7 +12,6 @@ Selamat datang di dokumentasi lengkap sistem manajemen barbershop berbasis Larav
 ### 🏗️ Architecture & Development
 - [Project Structure](Project-Structure)
 - [Database Schema](Database-Schema)
-- [API Documentation](API-Documentation)
 - [Frontend Components](Frontend-Components)
 
 ### 👥 User Guides
